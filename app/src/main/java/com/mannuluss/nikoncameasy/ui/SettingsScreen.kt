@@ -51,6 +51,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenDiagnostics: () -> Unit) {
     var ssid by remember { mutableStateOf(c.settings.ssid) }
     var pass by remember { mutableStateOf(c.settings.password) }
     var dest by remember { mutableStateOf(c.settings.destination) }
+    var quality by remember { mutableStateOf(c.settings.previewQuality) }
     var auto by remember { mutableStateOf(c.settings.autoReconnect) }
     var cacheSize by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) { cacheSize = c.thumbCache.sizeBytes() }
@@ -83,6 +84,18 @@ fun SettingsScreen(onBack: () -> Unit, onOpenDiagnostics: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Reconectar automáticamente", Modifier.weight(1f))
                 Switch(auto, { auto = it; c.settings.autoReconnect = it })
+            }
+            HorizontalDivider()
+
+            Text("Calidad de vista previa", style = MaterialTheme.typography.titleMedium)
+            listOf("MEDIUM" to "Media (rápida)", "HIGH" to "Alta (JPG completo, más lenta)").forEach { (key, label) ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { quality = key; c.settings.previewQuality = key },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(quality == key, { quality = key; c.settings.previewQuality = key })
+                    Text(label)
+                }
             }
             HorizontalDivider()
 

@@ -15,6 +15,10 @@ import java.io.IOException
 /** Connects to the camera's Wi-Fi access point (no internet) and binds the process to it. */
 class CameraWifi(ctx: Context) {
     private val cm = ctx.getSystemService(ConnectivityManager::class.java)
+    private val wm = ctx.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+
+    /** Apps can't turn Wi-Fi on since Android 10; the UI opens the system Wi-Fi panel instead. */
+    fun isEnabled(): Boolean = wm?.isWifiEnabled ?: true
     private var callback: ConnectivityManager.NetworkCallback? = null
 
     private val _lost = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -23,6 +27,7 @@ class CameraWifi(ctx: Context) {
 
     suspend fun connect(ssid: String, password: String): Network {
         release()
+        if (!isEnabled()) throw WifiDisabledException()
         val specBuilder = WifiNetworkSpecifier.Builder().setSsid(ssid)
         if (password.isNotBlank()) specBuilder.setWpa2Passphrase(password)
         val request = NetworkRequest.Builder()
@@ -74,3 +79,5 @@ class CameraWifi(ctx: Context) {
         }
     }
 }
+
+class WifiDisabledException : IOException("El Wi-Fi del teléfono está apagado")

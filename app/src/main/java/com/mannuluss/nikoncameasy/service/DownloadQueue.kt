@@ -18,7 +18,7 @@ sealed interface DlState {
     data object Cancelled : DlState
 }
 
-data class DlItem(val id: Long, val obj: CameraObject, val state: DlState)
+data class DlItem(val id: Long, val obj: CameraObject, val state: DlState, val uri: android.net.Uri? = null)
 
 /** Application-level download queue; processed by [DownloadService]. */
 object DownloadQueue {
@@ -46,6 +46,9 @@ object DownloadQueue {
 
     fun setState(id: Long, state: DlState) =
         _items.update { l -> l.map { if (it.id == id) it.copy(state = state) else it } }
+
+    fun setDone(id: Long, uri: android.net.Uri?) =
+        _items.update { l -> l.map { if (it.id == id) it.copy(state = DlState.Done, uri = uri) else it } }
 
     fun isCancelled(id: Long): Boolean = id in cancelledRunning
 

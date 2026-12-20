@@ -204,7 +204,18 @@ class PtpIpClient(
     }
 
     suspend fun getThumbnail(handle: Int): ByteArray = locked {
-        transactIn(OpCodes.GET_THUMB, intArrayOf(handle))
+        transactIn(OpCodes.GET_THUMB, intArrayOf(handle), quiet = true)
+    }
+
+    /** Nikon large preview JPEG (GetLargeThumb 0x90C4), much sharper than GetThumb. Null if unsupported/refused. */
+    suspend fun getLargeThumbnail(handle: Int): ByteArray? = locked {
+        if (deviceInfo?.operationsSupported?.contains(OpCodes.NIKON_GET_LARGE_THUMB) != true) return@locked null
+        try {
+            transactIn(OpCodes.NIKON_GET_LARGE_THUMB, intArrayOf(handle), quiet = true)
+        } catch (e: PtpResponseException) {
+            log("GetLargeThumb no disponible para 0x%X: %s".format(handle, e.message))
+            null
+        }
     }
 
     /** Streams the file into [out] with a fixed buffer; never holds the whole file in memory. */

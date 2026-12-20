@@ -21,7 +21,7 @@ class MediaSaver(ctx: Context, private val settings: Settings) {
         obj: CameraObject,
         onProgress: (Long, Long) -> Unit,
         isCancelled: () -> Boolean,
-    ) = withContext(Dispatchers.IO) {
+    ): android.net.Uri = withContext(Dispatchers.IO) {
         val name = obj.fileName
         val video = obj.kind == MediaKind.VIDEO
         val mime = when {
@@ -48,6 +48,7 @@ class MediaSaver(ctx: Context, private val settings: Settings) {
                 client.downloadObject(obj, out, onProgress, isCancelled)
             }
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            uri
         } catch (e: Throwable) {
             try { resolver.delete(uri, null, null) } catch (_: Exception) {}
             throw e

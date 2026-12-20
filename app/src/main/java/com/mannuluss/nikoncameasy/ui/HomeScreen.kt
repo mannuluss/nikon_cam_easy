@@ -2,6 +2,9 @@
 
 package com.mannuluss.nikoncameasy.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.delay
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -80,6 +83,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(onConnect: () -> Unit, onOpenGallery: () -> Unit) {
+    val onConnectRaw = onConnect
     val c = App.container
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -91,6 +95,25 @@ fun HomeScreen(onConnect: () -> Unit, onOpenGallery: () -> Unit) {
     val downloaded by c.downloadIndex.downloaded.collectAsStateWithLifecycle()
     var showDialog by remember { mutableStateOf(false) }
     var searchingNew by remember { mutableStateOf(false) }
+
+    val wifiOffMsg = "Activa el Wi-Fi para conectar con la cámara"
+    val wifiLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        scope.launch {
+            var n = 0
+            while (!c.camera.wifiEnabled() && n < 16) { delay(250); n++ }
+            if (c.camera.wifiEnabled()) onConnectRaw() else snackbar.showSnackbar(wifiOffMsg)
+        }
+    }
+    val onConnect: () -> Unit = {
+        if (c.camera.wifiEnabled()) onConnectRaw()
+        else {
+            try {
+                wifiLauncher.launch(android.content.Intent(android.provider.Settings.Panel.ACTION_WIFI))
+            } catch (e: Exception) {
+                scope.launch { snackbar.showSnackbar(wifiOffMsg) }
+            }
+        }
+    }
 
     val busy = state is ConnState.SearchingWifi || state is ConnState.Connecting || state is ConnState.Reconnecting
     val connected = state as? ConnState.Connected
@@ -396,7 +419,7 @@ private fun statusTitle(s: ConnState): String = when (s) {
     ConnState.Connecting -> "Conectando con la cámara…"
     is ConnState.Connected -> "Conectada"
     is ConnState.Reconnecting -> "Reconectando (${s.attempt}/3)"
-    is ConnState.Error -> "Error de conexión"
+    is ConnState.Error -> if (isWifiOff(s)) "Wi-Fi apagado" else "Error de conexión"
 }
 
 private fun statusSubtitle(s: ConnState): String = when (s) {
@@ -409,5 +432,7 @@ private fun statusSubtitle(s: ConnState): String = when (s) {
         if (s.info.deviceVersion.isBlank()) name else "$name · fw ${s.info.deviceVersion}"
     }
     is ConnState.Reconnecting -> "Se perdió la conexión, reintentando…"
-    is ConnState.Error -> s.message
+    is ConnState.Error -> if (isWifiOff(s)) "Toca Reintentar para activarlo" else s.message
 }
+
+private fun isWifiOff(s: ConnState.Error): Boolean = s.message.contains("apagado", ignoreCase = true)

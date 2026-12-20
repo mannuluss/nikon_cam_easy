@@ -2,7 +2,6 @@ package com.mannuluss.nikoncameasy.storage
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,13 +22,8 @@ class ThumbCache(ctx: Context) {
         return File(dir, h.joinToString("") { "%02x".format(it) })
     }
 
-    private fun decode(bytes: ByteArray): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= 640) sample *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-    }
+    private fun decode(bytes: ByteArray): Bitmap? =
+        com.mannuluss.nikoncameasy.camera.Previews.decode(640) { java.io.ByteArrayInputStream(bytes) }
 
     suspend fun get(key: String): Bitmap? {
         mem.get(key)?.let { return it }

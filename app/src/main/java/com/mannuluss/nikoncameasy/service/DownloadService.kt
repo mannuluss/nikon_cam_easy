@@ -93,7 +93,7 @@ class DownloadService : Service() {
             camera.transferring = true
             try {
                 AppLog.i("Descargas", "Descargando ${item.obj.fileName} (${item.obj.sizeBytes} B)")
-                app.mediaSaver.save(c, item.obj, { done, total ->
+                val savedUri = app.mediaSaver.save(c, item.obj, { done, total ->
                     val now = SystemClock.elapsedRealtime()
                     if (now - last > 250) {
                         last = now
@@ -101,7 +101,7 @@ class DownloadService : Service() {
                         DownloadQueue.setState(item.id, DlState.Running(done, total, done / 1048576f / secs))
                     }
                 }, { DownloadQueue.isCancelled(item.id) })
-                DownloadQueue.setState(item.id, DlState.Done)
+                DownloadQueue.setDone(item.id, savedUri)
                 app.downloadIndex.add(item.obj.dedupKey)
                 AppLog.i("Descargas", "Listo ${item.obj.fileName}")
                 return

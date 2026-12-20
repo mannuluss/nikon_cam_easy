@@ -21,4 +21,9 @@ class Settings(ctx: Context) {
     var autoReconnect: Boolean
         get() = p.getBoolean("autoReconnect", true)
         set(v) = p.edit().putBoolean("autoReconnect", v).apply()
+
+    /** Preview quality when opening a photo: "MEDIUM" (camera's large preview, fast) or "HIGH" (full JPEG). */
+    var previewQuality: String
+        get() = p.getString("previewQuality", "MEDIUM") ?: "MEDIUM"
+        set(v) = p.edit().putString("previewQuality", v).apply()
 }

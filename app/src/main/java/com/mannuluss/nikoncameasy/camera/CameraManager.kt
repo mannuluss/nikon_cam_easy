@@ -42,6 +42,8 @@ class CameraManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val wifi = CameraWifi(ctx)
+    private val appCtx = ctx.applicationContext
+    private val previews = Previews(appCtx)
 
     private val _state = MutableStateFlow<ConnState>(ConnState.Idle)
     val state: StateFlow<ConnState> = _state
@@ -86,6 +88,40 @@ class CameraManager(
     private fun set(s: ConnState) {
         _state.value = s
         AppLog.i("Camera", "Estado: $s")
+    }
+
+    fun wifiEnabled(): Boolean = wifi.isEnabled()
+
+    /**
+     * Better preview per settings.previewQuality ("MEDIUM": Nikon large preview; "HIGH": full JPEG,
+     * RAW/video fall back to medium). Null if unavailable. Cancel by cancelling the coroutine.
+     */
+    suspend fun preview(obj: CameraObject, onProgress: (Long, Long) -> Unit = { _, _ -> }): Bitmap? {
+        val c = client ?: return null
+        val high = settings.previewQuality == "HIGH" && obj.kind == MediaKind.JPEG
+        if (high) {
+            try {
+                return previews.full(c, obj, onProgress)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e("Camera", "Vista previa alta de ${obj.fileName} falló, uso media", e)
+            }
+        }
+        return try {
+            previews.medium(c, obj)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.e("Camera", "Vista previa de ${obj.fileName} falló", e)
+            null
+        }
+    }
+
+    /** Downloads a video into the cache for in-app playback (only the latest is kept). */
+    suspend fun videoForPlayback(obj: CameraObject, onProgress: (Long, Long) -> Unit = { _, _ -> }): java.io.File {
+        val c = client ?: throw java.io.IOException("Cámara desconectada")
+        return previews.video(c, obj, onProgress)
     }
 
     fun connect() {

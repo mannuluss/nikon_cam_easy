@@ -214,7 +214,7 @@ def handle_cmd(sock, conn):
                 respond(sock, INVALID_HANDLE, tid)
             else:
                 data(object_info(o)); respond(sock, OK, tid)
-        elif op == 0x100A:
+        elif op in (0x100A, 0x90C4):  # GetThumb / Nikon GetLargeThumb
             o = objs.get(params[0] if params else -1)
             if not o or o["fmt"] == 0x3001:
                 respond(sock, INVALID_HANDLE, tid)
