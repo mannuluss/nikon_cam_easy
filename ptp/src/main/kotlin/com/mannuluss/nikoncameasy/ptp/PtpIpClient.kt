@@ -134,20 +134,24 @@ class PtpIpClient(
         Datasets.parseU32Array(transactIn(OpCodes.GET_STORAGE_IDS))
     }
 
-    /** All files on all storages (skip associations/folders 0x3001). Sorted newest first. */
-    suspend fun listObjects(onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): List<CameraObject> = locked {
+    /**
+     * Fast listing: handles of all files, newest first, WITHOUT fetching each file's ObjectInfo.
+     * Walks the folder tree; only non-DCF folders (root, DCIM) get their children inspected.
+     * DCF image folders (e.g. "100D5600") contain only files, so their handles are taken as-is.
+     * Order: DCF folders by name desc, handles desc inside each (Nikon handles grow with time).
+     */
+    suspend fun listHandles(): List<Int> = locked {
+        val t0 = System.currentTimeMillis()
         val storages = Datasets.parseU32Array(transactIn(OpCodes.GET_STORAGE_IDS))
         log("Almacenamientos: ${storages.joinToString { "0x%08X".format(it) }}")
-        // Walk the folder tree: GetObjectHandles(storage, 0, parent) where parent 0xFFFFFFFF = root.
-        // Nikon puts only "DCIM" at the root, photos live in DCIM/1xxD5600/ subfolders.
-        val result = ArrayList<CameraObject>()
+        val dcfFolders = ArrayList<Pair<String, List<Int>>>()
+        val looseFiles = ArrayList<Int>()
         val seen = HashSet<Int>()
-        var visited = 0
         fun handlesIn(sid: Int, parent: Int): List<Int> =
             Datasets.parseU32Array(transactIn(OpCodes.GET_OBJECT_HANDLES, intArrayOf(sid, 0, parent)))
         for (sid in storages) {
             val pending = ArrayDeque<Int>()
-            pending += -1
+            pending += -1 // 0xFFFFFFFF = root
             while (pending.isNotEmpty()) {
                 val parent = pending.removeFirst()
                 val hs = try {
@@ -158,25 +162,45 @@ class PtpIpClient(
                 }
                 for (h in hs) {
                     if (!seen.add(h)) continue
-                    val info = Datasets.parseObjectInfo(transactIn(OpCodes.GET_OBJECT_INFO, intArrayOf(h)))
-                    visited++
-                    if (info.format == OpCodes.FORMAT_ASSOCIATION) {
+                    val info = Datasets.parseObjectInfo(transactIn(OpCodes.GET_OBJECT_INFO, intArrayOf(h), quiet = true))
+                    if (info.format != OpCodes.FORMAT_ASSOCIATION) {
+                        looseFiles += h
+                    } else if (DCF_FOLDER.matches(info.fileName)) {
+                        val files = try {
+                            handlesIn(sid, h).filter { seen.add(it) }
+                        } catch (e: PtpResponseException) {
+                            log("No pude listar ${info.fileName}: ${e.message}"); emptyList()
+                        }
+                        log("Carpeta ${info.fileName}: ${files.size} archivos")
+                        dcfFolders += info.fileName to files
+                    } else {
                         log("Carpeta ${info.fileName} (0x%08X)".format(h))
                         pending += h
-                    } else {
-                        result += toCameraObject(h, info)
                     }
-                    onProgress(visited, visited + pending.size)
                 }
             }
         }
-        result.sortWith(compareByDescending<CameraObject> { it.captureDate }.thenByDescending { it.handle })
-        log("Listado: ${result.size} archivos")
+        val result = ArrayList<Int>()
+        dcfFolders.sortedByDescending { it.first }.forEach { (_, hs) -> result += hs.sortedDescending() }
+        result += looseFiles.sortedDescending()
+        log("Listado rápido: ${result.size} archivos en ${System.currentTimeMillis() - t0} ms")
         result
     }
 
+    /** All files with full info (slow on big cards: one GetObjectInfo per file). Newest first. */
+    suspend fun listObjects(onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): List<CameraObject> {
+        val handles = listHandles()
+        val result = ArrayList<CameraObject>(handles.size)
+        handles.forEachIndexed { i, h ->
+            result += getObjectInfo(h)
+            onProgress(i + 1, handles.size)
+        }
+        result.sortWith(compareByDescending<CameraObject> { it.captureDate }.thenByDescending { it.handle })
+        return result
+    }
+
     suspend fun getObjectInfo(handle: Int): CameraObject = locked {
-        toCameraObject(handle, Datasets.parseObjectInfo(transactIn(OpCodes.GET_OBJECT_INFO, intArrayOf(handle))))
+        toCameraObject(handle, Datasets.parseObjectInfo(transactIn(OpCodes.GET_OBJECT_INFO, intArrayOf(handle), quiet = true)))
     }
 
     suspend fun getThumbnail(handle: Int): ByteArray = locked {
@@ -449,5 +473,7 @@ class PtpIpClient(
         const val EVENT_TIMEOUT_MS = 30000
         const val CHUNK_SIZE = 1024 * 1024
         const val STREAM_BUFFER = 128 * 1024
+        /** DCF directory name: 3 digits + 5 chars, e.g. 100D5600, 101NIKON. */
+        val DCF_FOLDER = Regex("^[1-9][0-9]{2}[0-9A-Za-z_]{5}$")
     }
 }

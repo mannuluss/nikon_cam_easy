@@ -50,7 +50,20 @@ class CameraManager(
     val objects: StateFlow<List<CameraObject>> = _objects
 
     private val _loading = MutableStateFlow(false)
+    /** True while a page of file info is being fetched ("Sincronizando…"). */
     val loadingObjects: StateFlow<Boolean> = _loading
+
+    /** All file handles on the card, newest first (cheap to get; info is fetched per page). */
+    @Volatile private var handles: List<Int> = emptyList()
+    private val _totalCount = MutableStateFlow(0)
+    /** Number of files on the card (known right after connecting). */
+    val totalCount: StateFlow<Int> = _totalCount
+    private val _hasMore = MutableStateFlow(false)
+    /** More pages left to load. */
+    val hasMore: StateFlow<Boolean> = _hasMore
+    /** How many handles of [handles] have been resolved into [objects] (including skipped OTHER files). */
+    @Volatile private var resolved = 0
+    private val pageMutex = kotlinx.coroutines.sync.Mutex()
 
     @Volatile var client: PtpIpClient? = null
         private set
@@ -97,7 +110,7 @@ class CameraManager(
         closeClient()
         wifi.release()
         network = null
-        _objects.value = emptyList()
+        resetListing(emptyList())
         set(ConnState.Idle)
     }
 
@@ -135,34 +148,90 @@ class CameraManager(
         }
         client = c
         AppLog.i("Camera", "PTP conectado: ${info.manufacturer} ${info.model} (${info.deviceVersion})")
-        loadObjects(c)
+        resetListing(c.listHandles())
         val battery = try { c.getBatteryLevel() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
         set(ConnState.Connected(info, battery))
         startSession(c)
+        loadMore() // first page in background
     }
 
-    private suspend fun loadObjects(c: PtpIpClient) {
-        _loading.value = true
-        try {
-            val list = c.listObjects().filter { it.kind != MediaKind.OTHER }
-            _objects.value = list
-            AppLog.i("Camera", "${list.size} archivos en la tarjeta")
-        } finally {
-            _loading.value = false
+    private fun resetListing(hs: List<Int>) {
+        handles = hs
+        resolved = 0
+        _objects.value = emptyList()
+        _totalCount.value = hs.size
+        _hasMore.value = hs.isNotEmpty()
+        AppLog.i("Camera", "${hs.size} archivos en la tarjeta")
+    }
+
+    /** Fetch the next page of file info (call when the gallery scrolls near the end). */
+    fun loadMore() {
+        val c = client ?: return
+        if (_loading.value || resolved >= handles.size) return
+        scope.launch {
+            if (!pageMutex.tryLock()) return@launch
+            _loading.value = true
+            try {
+                val snapshot = handles
+                val from = resolved
+                val to = minOf(from + PAGE_SIZE, snapshot.size)
+                val page = ArrayList<CameraObject>(to - from)
+                for (i in from until to) {
+                    val o = c.getObjectInfo(snapshot[i])
+                    if (o.kind != MediaKind.OTHER) page += o
+                }
+                if (snapshot !== handles) return@launch // listing was reset meanwhile
+                resolved = to
+                _objects.update { it + page }
+                _hasMore.value = resolved < snapshot.size
+                AppLog.i("Camera", "Página cargada: ${to}/${snapshot.size}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e("Camera", "No se pudo cargar la página", e)
+            } finally {
+                _loading.value = false
+                pageMutex.unlock()
+            }
         }
     }
 
+    /** Re-list handles and start again from the first page. */
     fun refreshObjects() {
         val c = client ?: return
         scope.launch {
             try {
-                loadObjects(c)
+                resetListing(c.listHandles())
+                loadMore()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 AppLog.e("Camera", "No se pudo recargar la lista", e)
             }
         }
+    }
+
+    /**
+     * Files newer than the last downloaded ones: walks from the newest file and stops after
+     * [STOP_AFTER_KNOWN] consecutive files that [isDownloaded] already. Fetches info as needed.
+     */
+    suspend fun findNewObjects(isDownloaded: (CameraObject) -> Boolean): List<CameraObject> {
+        val c = client ?: return emptyList()
+        val known = _objects.value.associateBy { it.handle }
+        val result = ArrayList<CameraObject>()
+        var streak = 0
+        for (h in handles) {
+            val o = known[h] ?: c.getObjectInfo(h)
+            if (o.kind == MediaKind.OTHER) continue
+            if (isDownloaded(o)) {
+                if (++streak >= STOP_AFTER_KNOWN) break
+            } else {
+                streak = 0
+                result += o
+            }
+        }
+        AppLog.i("Camera", "Nuevas sin descargar: ${result.size}")
+        return result
     }
 
     private fun startSession(c: PtpIpClient) {
@@ -174,6 +243,11 @@ class CameraManager(
                         is PtpEvent.ObjectAdded -> launch {
                             try {
                                 val o = c.getObjectInfo(ev.handle)
+                                if (!handles.contains(o.handle)) {
+                                    handles = listOf(o.handle) + handles
+                                    resolved++
+                                    _totalCount.value = handles.size
+                                }
                                 if (o.kind != MediaKind.OTHER) {
                                     _objects.update { l -> if (l.any { it.handle == o.handle }) l else listOf(o) + l }
                                 }
@@ -183,7 +257,15 @@ class CameraManager(
                                 AppLog.e("Camera", "getObjectInfo(${ev.handle}) falló", e)
                             }
                         }
-                        is PtpEvent.ObjectRemoved -> _objects.update { l -> l.filterNot { it.handle == ev.handle } }
+                        is PtpEvent.ObjectRemoved -> {
+                            val idx = handles.indexOf(ev.handle)
+                            if (idx >= 0) {
+                                handles = handles.filterNot { it == ev.handle }
+                                if (idx < resolved) resolved--
+                                _totalCount.value = handles.size
+                            }
+                            _objects.update { l -> l.filterNot { it.handle == ev.handle } }
+                        }
                         is PtpEvent.StorageChanged -> refreshObjects()
                         is PtpEvent.ConnectionLost -> reportConnectionLost(ev.reason)
                         else -> {}
@@ -254,6 +336,11 @@ class CameraManager(
         } catch (e: CancellationException) {
             throw e
         }
+    }
+
+    private companion object {
+        const val PAGE_SIZE = 30
+        const val STOP_AFTER_KNOWN = 6
     }
 
     suspend fun thumbnail(obj: CameraObject): Bitmap? {

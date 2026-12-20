@@ -13,6 +13,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,8 +58,13 @@ fun DownloadsScreen(onOpenSettings: () -> Unit) {
             }
             if (items.isEmpty()) {
                 Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("No hay descargas", style = MaterialTheme.typography.titleMedium)
-                    Text("Selecciona fotos en la galería o usa «Descargar nuevas».", style = MaterialTheme.typography.bodyMedium)
+                    Icon(Icons.Default.Download, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.outline)
+                    Text("No hay descargas", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 12.dp))
+                    Text(
+                        "Selecciona fotos en la galería o usa «Descargar nuevas».",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             } else {
                 LazyColumn(
@@ -73,8 +81,12 @@ fun DownloadsScreen(onOpenSettings: () -> Unit) {
 
 @Composable
 private fun DownloadRow(item: DlItem) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(item.obj.fileName, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                 if (item.state is DlState.Pending || item.state is DlState.Running) {

@@ -81,7 +81,7 @@ def add_object(handle, name, size, date, fmt):
     OBJECTS[handle] = dict(handle=handle, name=name, size=size, date=date, fmt=fmt, parent=FOLDER_HANDLE)
 
 
-def init_objects():
+def init_objects(extra=0):
     # Like the real D5600: only DCIM at the root, photos in DCIM/100D5600/.
     OBJECTS[DCIM_HANDLE] = dict(handle=DCIM_HANDLE, name="DCIM", size=0, date="20261201T090000", fmt=0x3001, parent=0)
     OBJECTS[FOLDER_HANDLE] = dict(handle=FOLDER_HANDLE, name="100D5600", size=0, date="20261201T090000", fmt=0x3001, parent=DCIM_HANDLE)
@@ -91,6 +91,14 @@ def init_objects():
         h += 1
     add_object(h, "DSC_1006.NEF", 25_000_000, "20261220T110000", 0x3000); h += 1
     add_object(h, "DSC_1007.MOV", 40_000_000, "20261220T120000", 0x300D); h += 1
+    # --extra N: older photos spread over extra DCF folders 101D5600.. (like a full card)
+    for i in range(extra):
+        folder = 0x20 + i // 999
+        if folder not in OBJECTS:
+            OBJECTS[folder] = dict(handle=folder, name="%dD5600" % (101 + folder - 0x20), size=0,
+                                   date="20260101T000000", fmt=0x3001, parent=DCIM_HANDLE)
+        OBJECTS[0x10000 + i] = dict(handle=0x10000 + i, name="DSC_%04d.JPG" % (i % 9999), size=2_000_000,
+                                    date="20260101T%06d" % (i % 240000), fmt=0x3801, parent=folder)
 
 
 def device_info():
@@ -319,9 +327,10 @@ def main():
     ap.add_argument("--port", type=int, default=15740)
     ap.add_argument("--access-denied", action="store_true", help="GetObject/GetPartialObject → 0x200F")
     ap.add_argument("--drop-after", type=int, default=None, metavar="BYTES", help="cortar socket tras BYTES de datos de archivo")
+    ap.add_argument("--extra", type=int, default=0, metavar="N", help="añadir N fotos viejas (simular tarjeta llena)")
     ap.add_argument("--new-photo-every", type=float, default=None, metavar="SECONDS")
     ARGS = ap.parse_args()
-    init_objects()
+    init_objects(ARGS.extra)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((ARGS.host, ARGS.port))
