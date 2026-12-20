@@ -20,7 +20,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -97,8 +96,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mannuluss.nikoncameasy.App
 import com.mannuluss.nikoncameasy.camera.ConnState
@@ -116,12 +119,40 @@ private fun gridHandleAt(state: androidx.compose.foundation.lazy.grid.LazyGridSt
     }?.key as? Int
 }
 
-private enum class GalleryFilter(val label: String) {
+internal enum class GalleryFilter(val label: String) {
     ALL("Todas"), JPG("JPG"), RAW("RAW"), VIDEO("Video"), NEW("No descargadas")
 }
 
+class GalleryUiState {
+    var filter by mutableStateOf(GalleryFilter.ALL)
+    var minRating by mutableIntStateOf(0)
+}
+
+/** Filtered list shared by the gallery grid and the full-screen preview. */
 @Composable
-fun GalleryScreen(onConnect: () -> Unit) {
+fun rememberFilteredObjects(gs: GalleryUiState): List<CameraObject> {
+    val c = App.container
+    val objects by c.camera.objects.collectAsStateWithLifecycle()
+    val downloaded by c.downloadIndex.downloaded.collectAsStateWithLifecycle()
+    val ratings by c.camera.ratings.collectAsStateWithLifecycle()
+    val filter = gs.filter
+    val min = gs.minRating
+    return remember(objects, filter, downloaded, min, ratings) {
+        objects.filter {
+            val typeOk = when (filter) {
+                GalleryFilter.ALL -> true
+                GalleryFilter.JPG -> it.kind == MediaKind.JPEG
+                GalleryFilter.RAW -> it.kind == MediaKind.RAW
+                GalleryFilter.VIDEO -> it.kind == MediaKind.VIDEO
+                GalleryFilter.NEW -> it.dedupKey !in downloaded
+            }
+            typeOk && (min == 0 || (ratings[it.dedupKey] ?: 0) >= min)
+        }
+    }
+}
+
+@Composable
+fun GalleryScreen(gs: GalleryUiState, filtered: List<CameraObject>, onConnect: () -> Unit, onOpenPreview: (Int) -> Unit) {
     val c = App.container
     val ctx = LocalContext.current
     val state by c.camera.state.collectAsStateWithLifecycle()
@@ -130,9 +161,11 @@ fun GalleryScreen(onConnect: () -> Unit) {
     val hasMore by c.camera.hasMore.collectAsStateWithLifecycle()
     val loading by c.camera.loadingObjects.collectAsStateWithLifecycle()
     val downloaded by c.downloadIndex.downloaded.collectAsStateWithLifecycle()
-    var filter by rememberSaveable { mutableStateOf(GalleryFilter.ALL) }
+    val ratings by c.camera.ratings.collectAsStateWithLifecycle()
+    val scan by c.camera.ratingScan.collectAsStateWithLifecycle()
+    val filter = gs.filter
+    val minRating = gs.minRating
     var selected by remember { mutableStateOf(setOf<Int>()) }
-    var preview by remember { mutableStateOf<CameraObject?>(null) }
     val gridState = rememberLazyGridState()
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -140,17 +173,10 @@ fun GalleryScreen(onConnect: () -> Unit) {
 
     BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
 
-    val filtered = remember(objects, filter, downloaded) {
-        objects.filter {
-            when (filter) {
-                GalleryFilter.ALL -> true
-                GalleryFilter.JPG -> it.kind == MediaKind.JPEG
-                GalleryFilter.RAW -> it.kind == MediaKind.RAW
-                GalleryFilter.VIDEO -> it.kind == MediaKind.VIDEO
-                GalleryFilter.NEW -> it.dedupKey !in downloaded
-            }
-        }
+    LaunchedEffect(minRating) {
+        if (minRating > 0) c.camera.startRatingScan() else c.camera.stopRatingScan()
     }
+    DisposableEffect(Unit) { onDispose { c.camera.stopRatingScan() } }
 
     val filteredState = rememberUpdatedState(filtered)
     val selectedState = rememberUpdatedState(selected)
@@ -165,7 +191,7 @@ fun GalleryScreen(onConnect: () -> Unit) {
         }
     }
     LaunchedEffect(nearEnd, objects.size, filtered.size, hasMore, loading) {
-        if (nearEnd && hasMore && !loading) c.camera.loadMore()
+        if (nearEnd && hasMore && !loading && minRating == 0) c.camera.loadMore()
     }
 
     val shimmer = rememberInfiniteTransition(label = "shimmer")
@@ -212,7 +238,46 @@ fun GalleryScreen(onConnect: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         GalleryFilter.entries.forEach { f ->
-                            FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) })
+                            FilterChip(selected = filter == f, onClick = { gs.filter = f }, label = { Text(f.label) })
+                        }
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            FilterChip(
+                                selected = minRating > 0,
+                                onClick = { menu = true },
+                                label = { Text(if (minRating == 0) "Valoración" else if (minRating == 5) "5" else "$minRating+") },
+                                leadingIcon = { Icon(Icons.Default.Star, null, Modifier.size(18.dp), tint = StarYellow) },
+                                trailingIcon = { Icon(Icons.Default.ArrowDropDown, null) },
+                            )
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                listOf("Cualquiera", "★1 o más", "★2 o más", "★3 o más", "★4 o más", "★5").forEachIndexed { n, t ->
+                                    DropdownMenuItem(text = { Text(t) }, onClick = { gs.minRating = n; menu = false })
+                                }
+                            }
+                        }
+                    }
+                    if (minRating > 0) {
+                        scan?.let { sp ->
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
+                                if (sp.total > 0) LinearProgressIndicator(progress = { (sp.done.toFloat() / sp.total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                                else LinearProgressIndicator(Modifier.fillMaxWidth())
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "Revisando valoraciones ${formatCount(sp.done)} / ${formatCount(sp.total)}",
+                                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    TextButton(onClick = { c.camera.stopRatingScan() }) { Text("Detener") }
+                                }
+                            }
+                        }
+                        if (filtered.isEmpty()) {
+                            Text(
+                                if (scan != null) "Buscando fotos con ★$minRating…"
+                                else "No hay fotos con ★$minRating o más",
+                                Modifier.fillMaxWidth().padding(24.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                     LazyVerticalGrid(
@@ -230,7 +295,8 @@ fun GalleryScreen(onConnect: () -> Unit) {
                                     if (selectedState.value.isNotEmpty()) {
                                         selected = if (h in selectedState.value) selectedState.value - h else selectedState.value + h
                                     } else {
-                                        preview = filteredState.value.firstOrNull { it.handle == h }
+                                        val i = filteredState.value.indexOfFirst { it.handle == h }
+                                        if (i >= 0) onOpenPreview(i)
                                     }
                                 })
                             }
@@ -299,6 +365,7 @@ fun GalleryScreen(onConnect: () -> Unit) {
                                 shimmer = shimmer,
                                 isDownloaded = obj.dedupKey in downloaded,
                                 isSelected = obj.handle in selected,
+                                rating = ratings[obj.dedupKey] ?: 0,
                             )
                         }
                         if (hasMore || loading) {
@@ -340,192 +407,6 @@ fun GalleryScreen(onConnect: () -> Unit) {
             }
         }
     }
-
-    preview?.let { obj ->
-        PreviewDialog(
-            obj = obj,
-            isDownloaded = obj.dedupKey in downloaded,
-            onDismiss = { preview = null },
-            onDownload = {
-                DownloadQueue.enqueue(ctx, listOf(obj))
-                Toast.makeText(ctx, "1 en cola", Toast.LENGTH_SHORT).show()
-                preview = null
-            },
-        )
-    }
-}
-
-@Composable
-private fun PreviewDialog(obj: CameraObject, isDownloaded: Boolean, onDismiss: () -> Unit, onDownload: () -> Unit) {
-    val camera = App.container.camera
-    val scope = rememberCoroutineScope()
-    val isVideo = obj.kind == MediaKind.VIDEO
-    val thumb by produceState<Bitmap?>(null, obj.dedupKey) { value = camera.thumbnail(obj) }
-    var full by remember(obj.handle) { mutableStateOf<Bitmap?>(null) }
-    var loadingPreview by remember(obj.handle) { mutableStateOf(!isVideo) }
-    var prevProgress by remember(obj.handle) { mutableStateOf(0L to 0L) }
-
-    LaunchedEffect(obj.handle) {
-        if (isVideo) return@LaunchedEffect
-        try {
-            full = camera.preview(obj) { d, t -> prevProgress = d to t }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        } finally {
-            loadingPreview = false
-        }
-    }
-
-    // Video playback state
-    var videoFile by remember(obj.handle) { mutableStateOf<File?>(null) }
-    var preparing by remember(obj.handle) { mutableStateOf(false) }
-    var vidProgress by remember(obj.handle) { mutableStateOf(0L to 0L) }
-    var vidError by remember(obj.handle) { mutableStateOf<String?>(null) }
-    var vidJob by remember(obj.handle) { mutableStateOf<Job?>(null) }
-    var videoView by remember { mutableStateOf<VideoView?>(null) }
-    DisposableEffect(Unit) {
-        onDispose {
-            vidJob?.cancel()
-            videoView?.stopPlayback()
-        }
-    }
-
-    // Zoom state
-    var zoom by remember(obj.handle) { mutableFloatStateOf(1f) }
-    var offset by remember(obj.handle) { mutableStateOf(Offset.Zero) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        Surface(Modifier.fillMaxSize(), color = Color.Black) {
-            Column(Modifier.fillMaxSize().systemBarsPadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Cerrar", tint = Color.White) }
-                    Text(
-                        obj.fileName, Modifier.weight(1f), color = Color.White,
-                        style = MaterialTheme.typography.titleMedium, maxLines = 1,
-                    )
-                }
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    val file = videoFile
-                    if (isVideo && file != null) {
-                        AndroidView(
-                            factory = { c ->
-                                VideoView(c).also { v ->
-                                    val mc = MediaController(c)
-                                    mc.setAnchorView(v)
-                                    v.setMediaController(mc)
-                                    v.setVideoPath(file.absolutePath)
-                                    v.setOnPreparedListener { it.start() }
-                                    videoView = v
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        val shown = full ?: thumb
-                        if (shown != null) {
-                            Crossfade(targetState = shown, animationSpec = tween(300), label = "previewFade") { b ->
-                                Image(
-                                    b.asImageBitmap(), obj.fileName,
-                                    Modifier.fillMaxSize()
-                                        .pointerInput(obj.handle) {
-                                            detectTapGestures(onDoubleTap = {
-                                                if (zoom > 1f) { zoom = 1f; offset = Offset.Zero } else zoom = 2.5f
-                                            })
-                                        }
-                                        .pointerInput(obj.handle) {
-                                            detectTransformGestures { _, pan, z, _ ->
-                                                zoom = (zoom * z).coerceIn(1f, 5f)
-                                                offset = if (zoom <= 1f) Offset.Zero else offset + pan
-                                            }
-                                        }
-                                        .graphicsLayer {
-                                            scaleX = zoom; scaleY = zoom
-                                            translationX = offset.x; translationY = offset.y
-                                        },
-                                    contentScale = ContentScale.Fit,
-                                )
-                            }
-                        } else {
-                            CircularProgressIndicator()
-                        }
-                        if (isVideo && !preparing) {
-                            IconButton(
-                                onClick = {
-                                    vidError = null
-                                    preparing = true
-                                    vidProgress = 0L to 0L
-                                    vidJob = scope.launch {
-                                        try {
-                                            videoFile = camera.videoForPlayback(obj) { d, t -> vidProgress = d to t }
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            vidError = e.message ?: "No se pudo preparar el video"
-                                        } finally {
-                                            preparing = false
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.size(80.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
-                            ) {
-                                Icon(Icons.Default.PlayArrow, "Reproducir", Modifier.size(52.dp), tint = Color.White)
-                            }
-                        }
-                        if (isVideo && preparing) {
-                            val (d, t) = vidProgress
-                            Column(
-                                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(24.dp)
-                                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    if (t > 0) "Preparando video… ${(d * 100 / t).coerceIn(0, 100)}%" else "Preparando video…",
-                                    color = Color.White,
-                                )
-                                if (t > 0) LinearProgressIndicator(progress = { (d.toFloat() / t).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                                else LinearProgressIndicator(Modifier.fillMaxWidth())
-                                TextButton(onClick = { vidJob?.cancel() }) { Text("Cancelar") }
-                            }
-                        }
-                    }
-                }
-                if (loadingPreview) {
-                    val (d, t) = prevProgress
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
-                        Text(
-                            if (t > 0) "Cargando vista previa… ${(d * 100 / t).coerceIn(0, 100)}%" else "Cargando vista previa…",
-                            style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f),
-                        )
-                    }
-                }
-                vidError?.let {
-                    Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        listOf(formatBytes(obj.sizeBytes), formatPtpDate(obj.captureDate)).filter { it.isNotBlank() }.joinToString(" · "),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.7f),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onDismiss, Modifier.weight(1f)) { Text("Cerrar") }
-                        Button(onClick = onDownload, Modifier.weight(1f), enabled = !isDownloaded) {
-                            Text(if (isDownloaded) "Descargada ✓" else "Descargar")
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -534,6 +415,7 @@ private fun GalleryCell(
     shimmer: State<Float>,
     isDownloaded: Boolean,
     isSelected: Boolean,
+    rating: Int,
 ) {
     val camera = App.container.camera
     val bmp by produceState<Bitmap?>(null, obj.dedupKey) { value = camera.thumbnail(obj) }
@@ -566,6 +448,18 @@ private fun GalleryCell(
                 style = MaterialTheme.typography.labelSmall,
             )
         }
+        if (rating >= 1) {
+            Surface(
+                Modifier.align(Alignment.BottomStart).padding(6.dp),
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.6f),
+            ) {
+                Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Star, null, Modifier.size(12.dp), tint = StarYellow)
+                    Text("$rating", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
         if (isDownloaded) {
             Icon(
                 Icons.Default.CheckCircle, "Descargada",
@@ -584,3 +478,5 @@ private fun GalleryCell(
         }
     }
 }
+
+val StarYellow = Color(0xFFFFC107)

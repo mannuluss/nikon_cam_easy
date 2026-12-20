@@ -119,6 +119,13 @@ fun SettingsScreen(onBack: () -> Unit, onOpenDiagnostics: () -> Unit) {
             OutlinedButton(onClick = { c.downloadIndex.clear() }, modifier = Modifier.fillMaxWidth()) {
                 Text("Olvidar historial de descargas")
             }
+            OutlinedButton(onClick = { c.camera.clearRatings() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Olvidar valoraciones guardadas")
+            }
+            Text(
+                "Úsalo si cambiaste valoraciones en la cámara",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             HorizontalDivider()
 
             Row(

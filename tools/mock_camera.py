@@ -118,12 +118,22 @@ def object_info(o):
             + ptp_str(o["name"]) + ptp_str(o["date"]) + ptp_str(o["date"]) + ptp_str(""))
 
 
+def header(handle):
+    """Fake file header carrying an XMP rating (0-5 by handle) like Nikon's embedded XMP packet."""
+    return ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:Description xmp:Rating="%d"/></x:xmpmeta>'
+            % (handle % 6)).encode()
+
+
 def content(handle, offset, length):
-    """Deterministic synthetic bytes: byte i = (i*31 + handle) & 0xFF."""
+    """Deterministic synthetic bytes: byte i = (i*31 + handle) & 0xFF, with an XMP header at offset 4096."""
     base = bytes(((i * 31 + handle) & 0xFF) for i in range(256))
     start = offset % 256
-    rep = base[start:] + base * ((length // 256) + 2)
-    return rep[:length]
+    rep = bytearray((base[start:] + base * ((length // 256) + 2))[:length])
+    h = header(handle)
+    lo, hi = max(offset, 4096), min(offset + length, 4096 + len(h))
+    if lo < hi:
+        rep[lo - offset:hi - offset] = h[lo - 4096:hi - 4096]
+    return bytes(rep)
 
 
 class Dropped(Exception):

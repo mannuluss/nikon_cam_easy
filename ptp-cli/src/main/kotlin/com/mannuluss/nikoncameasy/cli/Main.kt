@@ -39,6 +39,13 @@ fun main(args: Array<String>) = runBlocking {
             println("Miniatura de ${it.fileName}: ${thumb.size} bytes")
         }
 
+        // Header read (EXIF/XMP) without downloading the whole file — same as the app's rating scan.
+        objs.take(4).forEach {
+            val head = client.readPartial(it.handle, 0, 128 * 1024)
+            val r = Regex("""xmp:Rating\s*=\s*["'](-?\d+)["']""").find(String(head, Charsets.ISO_8859_1))?.groupValues?.get(1)
+            println("Cabecera ${it.fileName}: ${head.size} bytes, rating=$r")
+        }
+
         val targets = listOfNotNull(objs.firstOrNull { it.kind == MediaKind.JPEG }, objs.firstOrNull { it.kind == MediaKind.RAW })
         for (o in targets) download(client, o, outDir)
         client.ping()

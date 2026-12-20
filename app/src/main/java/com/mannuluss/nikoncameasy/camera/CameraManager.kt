@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 
 sealed interface ConnState {
     data object Idle : ConnState
@@ -141,6 +142,7 @@ class CameraManager(
 
     fun disconnect() {
         AppLog.i("Camera", "Desconexión solicitada")
+        stopRatingScan()
         job?.cancel()
         sessionJob?.cancel()
         closeClient()
@@ -203,33 +205,130 @@ class CameraManager(
     /** Fetch the next page of file info (call when the gallery scrolls near the end). */
     fun loadMore() {
         val c = client ?: return
-        if (_loading.value || resolved >= handles.size) return
-        scope.launch {
-            if (!pageMutex.tryLock()) return@launch
-            _loading.value = true
+        if (_loading.value || pageMutex.isLocked || resolved >= handles.size) return
+        scope.launch { loadPage(c) }
+    }
+
+    /** Loads one page; returns false if there was nothing left or it failed. */
+    private suspend fun loadPage(c: PtpIpClient): Boolean = pageMutex.withLock {
+        if (resolved >= handles.size) return@withLock false
+        _loading.value = true
+        try {
+            val snapshot = handles
+            val from = resolved
+            val to = minOf(from + PAGE_SIZE, snapshot.size)
+            val page = ArrayList<CameraObject>(to - from)
+            for (i in from until to) {
+                val o = c.getObjectInfo(snapshot[i])
+                if (o.kind != MediaKind.OTHER) page += o
+            }
+            if (snapshot !== handles) return@withLock true // listing was reset meanwhile
+            resolved = to
+            _objects.update { it + page }
+            _hasMore.value = resolved < snapshot.size
+            AppLog.i("Camera", "Página cargada: ${to}/${snapshot.size}")
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.e("Camera", "No se pudo cargar la página", e)
+            false
+        } finally {
+            _loading.value = false
+        }
+    }
+
+    // ---------- Metadata & ratings ----------
+
+    private val ratingStore = RatingStore(appCtx)
+    /** dedupKey → rating (0..5, -1 = marked for deletion). Persisted across sessions. */
+    val ratings: StateFlow<Map<String, Int>> = ratingStore.ratings
+    private val metaCache = android.util.LruCache<String, PhotoMeta>(200)
+    private val _ratingScan = MutableStateFlow<ScanProgress?>(null)
+    /** Non-null while a card-wide rating scan runs. */
+    val ratingScan: StateFlow<ScanProgress?> = _ratingScan
+    @Volatile private var scanJob: Job? = null
+    @Volatile private var loggedXmpProbe = false
+
+    private suspend fun header(c: PtpIpClient, obj: CameraObject): ByteArray =
+        c.readPartial(obj.handle, 0, minOf(HEADER_BYTES.toLong(), obj.sizeBytes).toInt())
+
+    /** EXIF + rating for the Info panel (reads only the first ~128 KB of the file). */
+    suspend fun metadata(obj: CameraObject): PhotoMeta {
+        metaCache.get(obj.dedupKey)?.let { return it }
+        val c = client
+        val bytes = if (c == null || obj.kind == MediaKind.VIDEO) null else try {
+            header(c, obj)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.e("Camera", "No se pudieron leer los metadatos de ${obj.fileName}", e)
+            null
+        }
+        val meta = MetaParser.parse(obj, bytes)
+        if (bytes != null) {
+            ratingStore.put(obj.dedupKey, meta.rating ?: 0)
+            metaCache.put(obj.dedupKey, meta)
+        }
+        return meta.copy(rating = meta.rating ?: ratings.value[obj.dedupKey])
+    }
+
+    private suspend fun scanRating(c: PtpIpClient, obj: CameraObject) {
+        val bytes = header(c, obj)
+        val r = MetaParser.rating(bytes)
+        if (!loggedXmpProbe) {
+            loggedXmpProbe = true
+            AppLog.i("Camera", "Valoración de ${obj.fileName}: XMP ${if (MetaParser.hasXmp(bytes)) "encontrado" else "NO encontrado"} en los primeros ${bytes.size} bytes, rating=$r")
+        }
+        ratingStore.put(obj.dedupKey, r ?: 0)
+    }
+
+    /**
+     * Reads the rating of every photo on the card (loading pages as needed). Already known
+     * ratings are skipped, so later scans are instant. Progress in [ratingScan].
+     */
+    fun startRatingScan() {
+        if (scanJob?.isActive == true) return
+        val c = client ?: return
+        scanJob = scope.launch {
+            AppLog.i("Camera", "Revisando valoraciones…")
             try {
-                val snapshot = handles
-                val from = resolved
-                val to = minOf(from + PAGE_SIZE, snapshot.size)
-                val page = ArrayList<CameraObject>(to - from)
-                for (i in from until to) {
-                    val o = c.getObjectInfo(snapshot[i])
-                    if (o.kind != MediaKind.OTHER) page += o
+                while (true) {
+                    val pending = _objects.value.filter { it.kind != MediaKind.VIDEO && it.dedupKey !in ratings.value }
+                    for (o in pending) {
+                        scanRating(c, o)
+                        publishScanProgress()
+                    }
+                    publishScanProgress()
+                    if (pending.isEmpty() && !loadPage(c)) break
                 }
-                if (snapshot !== handles) return@launch // listing was reset meanwhile
-                resolved = to
-                _objects.update { it + page }
-                _hasMore.value = resolved < snapshot.size
-                AppLog.i("Camera", "Página cargada: ${to}/${snapshot.size}")
+                AppLog.i("Camera", "Valoraciones revisadas")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLog.e("Camera", "No se pudo cargar la página", e)
+                AppLog.e("Camera", "Revisión de valoraciones interrumpida", e)
             } finally {
-                _loading.value = false
-                pageMutex.unlock()
+                _ratingScan.value = null
             }
         }
+    }
+
+    fun stopRatingScan() {
+        scanJob?.cancel()
+        scanJob = null
+        _ratingScan.value = null
+    }
+
+    fun clearRatings() {
+        stopRatingScan()
+        ratingStore.clear()
+        metaCache.evictAll()
+    }
+
+    private fun publishScanProgress() {
+        val known = ratings.value
+        val done = _objects.value.count { it.kind == MediaKind.VIDEO || it.dedupKey in known }
+        _ratingScan.value = ScanProgress(done, handles.size)
     }
 
     /** Re-list handles and start again from the first page. */
@@ -376,6 +475,7 @@ class CameraManager(
 
     private companion object {
         const val PAGE_SIZE = 30
+        const val HEADER_BYTES = 128 * 1024
         const val STOP_AFTER_KNOWN = 6
     }
 

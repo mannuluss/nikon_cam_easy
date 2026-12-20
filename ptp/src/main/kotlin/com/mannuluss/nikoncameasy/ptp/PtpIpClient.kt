@@ -207,6 +207,14 @@ class PtpIpClient(
         transactIn(OpCodes.GET_THUMB, intArrayOf(handle), quiet = true)
     }
 
+    /**
+     * First bytes of a file (GetPartialObject), e.g. to read EXIF/XMP headers without downloading
+     * the whole file. Returns at most [maxBytes]. Throws PtpResponseException if unsupported.
+     */
+    suspend fun readPartial(handle: Int, offset: Long = 0, maxBytes: Int = 128 * 1024): ByteArray = locked {
+        transactIn(OpCodes.GET_PARTIAL_OBJECT, intArrayOf(handle, offset.toInt(), maxBytes), quiet = true)
+    }
+
     /** Nikon large preview JPEG (GetLargeThumb 0x90C4), much sharper than GetThumb. Null if unsupported/refused. */
     suspend fun getLargeThumbnail(handle: Int): ByteArray? = locked {
         if (deviceInfo?.operationsSupported?.contains(OpCodes.NIKON_GET_LARGE_THUMB) != true) return@locked null

@@ -28,6 +28,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -50,6 +53,11 @@ fun AppRoot() {
     val ctx = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var overlay by rememberSaveable { mutableIntStateOf(0) } // 0 none, 1 Ajustes, 2 Diagnóstico
+
+    val gs = remember { GalleryUiState() }
+    val filtered = rememberFilteredObjects(gs)
+    val downloaded by c.downloadIndex.downloaded.collectAsStateWithLifecycle()
+    var previewStart by remember { mutableStateOf<Int?>(null) }
 
     BackHandler(enabled = overlay != 0) { overlay = if (overlay == 2) 1 else 0 }
 
@@ -76,7 +84,7 @@ fun AppRoot() {
             Box(Modifier.padding(inner)) {
                 when (tab) {
                     0 -> HomeScreen(onConnect = startConnect, onOpenGallery = { tab = 1 })
-                    1 -> GalleryScreen(onConnect = { tab = 0 })
+                    1 -> GalleryScreen(gs, filtered, onConnect = { tab = 0 }, onOpenPreview = { previewStart = it })
                     else -> DownloadsScreen(onOpenSettings = { overlay = 1 })
                 }
             }
@@ -86,6 +94,9 @@ fun AppRoot() {
                 if (overlay == 1) SettingsScreen(onBack = { overlay = 0 }, onOpenDiagnostics = { overlay = 2 })
                 else DiagnosticsScreen(onBack = { overlay = 1 })
             }
+        }
+        previewStart?.let { start ->
+            PreviewOverlay(filtered, start, downloaded) { previewStart = null }
         }
     }
 }
