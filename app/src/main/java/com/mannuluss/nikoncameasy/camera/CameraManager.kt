@@ -1,0 +1,271 @@
+package com.mannuluss.nikoncameasy.camera
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Network
+import com.mannuluss.nikoncameasy.data.Settings
+import com.mannuluss.nikoncameasy.log.AppLog
+import com.mannuluss.nikoncameasy.ptp.CameraObject
+import com.mannuluss.nikoncameasy.ptp.DeviceInfo
+import com.mannuluss.nikoncameasy.ptp.MediaKind
+import com.mannuluss.nikoncameasy.ptp.PtpEvent
+import com.mannuluss.nikoncameasy.ptp.PtpIpClient
+import com.mannuluss.nikoncameasy.storage.ThumbCache
+import com.mannuluss.nikoncameasy.wifi.CameraWifi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+sealed interface ConnState {
+    data object Idle : ConnState
+    data object SearchingWifi : ConnState
+    data object Connecting : ConnState
+    data class Connected(val info: DeviceInfo, val battery: Int?) : ConnState
+    data class Reconnecting(val attempt: Int) : ConnState
+    data class Error(val message: String) : ConnState
+}
+
+/** The brain: Wi-Fi + PTP session lifecycle, object list, keep-alive and auto-reconnect. */
+class CameraManager(
+    ctx: Context,
+    private val settings: Settings,
+    private val thumbs: ThumbCache,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val wifi = CameraWifi(ctx)
+
+    private val _state = MutableStateFlow<ConnState>(ConnState.Idle)
+    val state: StateFlow<ConnState> = _state
+
+    private val _objects = MutableStateFlow<List<CameraObject>>(emptyList())
+    val objects: StateFlow<List<CameraObject>> = _objects
+
+    private val _loading = MutableStateFlow(false)
+    val loadingObjects: StateFlow<Boolean> = _loading
+
+    @Volatile var client: PtpIpClient? = null
+        private set
+    @Volatile private var network: Network? = null
+    @Volatile private var job: Job? = null
+    @Volatile private var sessionJob: Job? = null
+
+    /** Set by the download service so keep-alive pings don't compete with a transfer. */
+    @Volatile var transferring = false
+
+    init {
+        scope.launch {
+            wifi.lost.collect {
+                network = null
+                reportConnectionLost("Wi-Fi de la cámara perdida")
+            }
+        }
+    }
+
+    private fun set(s: ConnState) {
+        _state.value = s
+        AppLog.i("Camera", "Estado: $s")
+    }
+
+    fun connect() {
+        val s = _state.value
+        if (s !is ConnState.Idle && s !is ConnState.Error) return
+        job = scope.launch {
+            try {
+                openSession(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e("Camera", "Falló la conexión", e)
+                fail(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    fun disconnect() {
+        AppLog.i("Camera", "Desconexión solicitada")
+        job?.cancel()
+        sessionJob?.cancel()
+        closeClient()
+        wifi.release()
+        network = null
+        _objects.value = emptyList()
+        set(ConnState.Idle)
+    }
+
+    private fun fail(msg: String) {
+        sessionJob?.cancel()
+        closeClient()
+        wifi.release()
+        network = null
+        set(ConnState.Error(msg))
+    }
+
+    private fun closeClient() {
+        try {
+            client?.close()
+        } catch (_: Exception) {
+        }
+        client = null
+    }
+
+    private suspend fun openSession(attempt: Int?) {
+        var net = network
+        if (net == null) {
+            if (attempt == null) set(ConnState.SearchingWifi)
+            net = wifi.connect(settings.ssid, settings.password)
+            network = net
+        }
+        if (attempt == null) set(ConnState.Connecting)
+        closeClient()
+        val c = PtpIpClient(socketFactory = net.socketFactory, log = { AppLog.i("PTP", it) })
+        val info = try {
+            c.connect()
+        } catch (e: Throwable) {
+            try { c.close() } catch (_: Exception) {}
+            throw e
+        }
+        client = c
+        AppLog.i("Camera", "PTP conectado: ${info.manufacturer} ${info.model} (${info.deviceVersion})")
+        loadObjects(c)
+        val battery = try { c.getBatteryLevel() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+        set(ConnState.Connected(info, battery))
+        startSession(c)
+    }
+
+    private suspend fun loadObjects(c: PtpIpClient) {
+        _loading.value = true
+        try {
+            val list = c.listObjects().filter { it.kind != MediaKind.OTHER }
+            _objects.value = list
+            AppLog.i("Camera", "${list.size} archivos en la tarjeta")
+        } finally {
+            _loading.value = false
+        }
+    }
+
+    fun refreshObjects() {
+        val c = client ?: return
+        scope.launch {
+            try {
+                loadObjects(c)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e("Camera", "No se pudo recargar la lista", e)
+            }
+        }
+    }
+
+    private fun startSession(c: PtpIpClient) {
+        sessionJob?.cancel()
+        sessionJob = scope.launch {
+            launch {
+                c.events.collect { ev ->
+                    when (ev) {
+                        is PtpEvent.ObjectAdded -> launch {
+                            try {
+                                val o = c.getObjectInfo(ev.handle)
+                                if (o.kind != MediaKind.OTHER) {
+                                    _objects.update { l -> if (l.any { it.handle == o.handle }) l else listOf(o) + l }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                AppLog.e("Camera", "getObjectInfo(${ev.handle}) falló", e)
+                            }
+                        }
+                        is PtpEvent.ObjectRemoved -> _objects.update { l -> l.filterNot { it.handle == ev.handle } }
+                        is PtpEvent.StorageChanged -> refreshObjects()
+                        is PtpEvent.ConnectionLost -> reportConnectionLost(ev.reason)
+                        else -> {}
+                    }
+                }
+            }
+            launch {
+                var tick = 0
+                while (true) {
+                    delay(10_000)
+                    if (transferring) continue
+                    tick++
+                    try {
+                        c.ping()
+                        if (tick % 6 == 0) {
+                            val b = c.getBatteryLevel()
+                            _state.update { s -> if (s is ConnState.Connected) s.copy(battery = b) else s }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLog.e("Camera", "Keep-alive falló", e)
+                        reportConnectionLost("sin respuesta de la cámara")
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
+    /** Called when the session is known to be dead (events, keep-alive, Wi-Fi, or a failed download). */
+    fun reportConnectionLost(reason: String) {
+        val s = _state.value
+        if (s !is ConnState.Connected) return
+        if (!_state.compareAndSet(s, ConnState.Reconnecting(0))) return
+        AppLog.e("Camera", "Conexión perdida: $reason")
+        job = scope.launch { recover(reason) }
+    }
+
+    private suspend fun recover(reason: String) {
+        try {
+            sessionJob?.cancel()
+            closeClient()
+            if (!settings.autoReconnect) {
+                fail("Conexión perdida: $reason")
+                return
+            }
+            val waits = listOf(2_000L, 4_000L, 8_000L)
+            var lastError = reason
+            for ((i, w) in waits.withIndex()) {
+                set(ConnState.Reconnecting(i + 1))
+                delay(w)
+                if (i > 0) { // after the first failed retry, re-request the Wi-Fi network too
+                    wifi.release()
+                    network = null
+                }
+                try {
+                    openSession(i + 1)
+                    return
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e.message ?: e.javaClass.simpleName
+                    AppLog.e("Camera", "Reintento ${i + 1} falló", e)
+                }
+            }
+            fail("No se pudo reconectar: $lastError")
+        } catch (e: CancellationException) {
+            throw e
+        }
+    }
+
+    suspend fun thumbnail(obj: CameraObject): Bitmap? {
+        thumbs.get(obj.dedupKey)?.let { return it }
+        val c = client ?: return null
+        return withContext(NonCancellable) {
+            try {
+                thumbs.put(obj.dedupKey, c.getThumbnail(obj.handle))
+            } catch (e: Exception) {
+                AppLog.e("Camera", "Miniatura de ${obj.fileName} falló", e)
+                null
+            }
+        }
+    }
+}
