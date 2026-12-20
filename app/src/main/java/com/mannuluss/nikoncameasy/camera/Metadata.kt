@@ -1,7 +1,7 @@
 package com.mannuluss.nikoncameasy.camera
 
 import android.content.Context
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import com.mannuluss.nikoncameasy.ptp.CameraObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow

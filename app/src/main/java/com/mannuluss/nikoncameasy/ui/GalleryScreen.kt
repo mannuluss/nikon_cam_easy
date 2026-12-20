@@ -119,7 +119,7 @@ private fun gridHandleAt(state: androidx.compose.foundation.lazy.grid.LazyGridSt
     }?.key as? Int
 }
 
-internal enum class GalleryFilter(val label: String) {
+enum class GalleryFilter(val label: String) {
     ALL("Todas"), JPG("JPG"), RAW("RAW"), VIDEO("Video"), NEW("No descargadas")
 }
 
