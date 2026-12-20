@@ -20,6 +20,7 @@ INVALID_PROP = 0x200A
 
 STORAGE = 0x00010001
 FOLDER_HANDLE = 0x10
+DCIM_HANDLE = 0x11004000
 
 # Smallest-ish valid JPEG (1x1 white pixel)
 TINY_JPEG = bytes.fromhex(
@@ -81,7 +82,9 @@ def add_object(handle, name, size, date, fmt):
 
 
 def init_objects():
-    OBJECTS[FOLDER_HANDLE] = dict(handle=FOLDER_HANDLE, name="100D5600", size=0, date="20261201T090000", fmt=0x3001, parent=0)
+    # Like the real D5600: only DCIM at the root, photos in DCIM/100D5600/.
+    OBJECTS[DCIM_HANDLE] = dict(handle=DCIM_HANDLE, name="DCIM", size=0, date="20261201T090000", fmt=0x3001, parent=0)
+    OBJECTS[FOLDER_HANDLE] = dict(handle=FOLDER_HANDLE, name="100D5600", size=0, date="20261201T090000", fmt=0x3001, parent=DCIM_HANDLE)
     h = 0x100
     for i in range(5):
         add_object(h, "DSC_%04d.JPG" % (1001 + i), 3_000_000 + i * 12345, "20261220T10%02d00" % i, 0x3801)
@@ -189,7 +192,14 @@ def handle_cmd(sock, conn):
             if sid not in (STORAGE, 0xFFFFFFFF):
                 respond(sock, 0x2008, tid)
             else:
-                data(u32arr(sorted(objs))); respond(sock, OK, tid)
+                # PTP: parent 0 = all objects, 0xFFFFFFFF = root only, else children of that folder.
+                parent = params[2] if len(params) > 2 else 0
+                if parent == 0:
+                    hs = sorted(objs)
+                else:
+                    want = 0 if parent == 0xFFFFFFFF else parent
+                    hs = sorted(h for h, o in objs.items() if o["parent"] == want)
+                data(u32arr(hs)); respond(sock, OK, tid)
         elif op == 0x1008:
             o = objs.get(params[0] if params else -1)
             if not o:

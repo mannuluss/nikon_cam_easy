@@ -138,24 +138,37 @@ class PtpIpClient(
     suspend fun listObjects(onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): List<CameraObject> = locked {
         val storages = Datasets.parseU32Array(transactIn(OpCodes.GET_STORAGE_IDS))
         log("Almacenamientos: ${storages.joinToString { "0x%08X".format(it) }}")
-        val handles = mutableListOf<Int>()
+        // Walk the folder tree: GetObjectHandles(storage, 0, parent) where parent 0xFFFFFFFF = root.
+        // Nikon puts only "DCIM" at the root, photos live in DCIM/1xxD5600/ subfolders.
+        val result = ArrayList<CameraObject>()
+        val seen = HashSet<Int>()
+        var visited = 0
+        fun handlesIn(sid: Int, parent: Int): List<Int> =
+            Datasets.parseU32Array(transactIn(OpCodes.GET_OBJECT_HANDLES, intArrayOf(sid, 0, parent)))
         for (sid in storages) {
-            val hs = try {
-                Datasets.parseU32Array(transactIn(OpCodes.GET_OBJECT_HANDLES, intArrayOf(sid, 0, -1)))
-            } catch (e: PtpResponseException) {
-                log("GetObjectHandles falló en 0x%08X (%s), pruebo con 0xFFFFFFFF".format(sid, e.message))
-                Datasets.parseU32Array(transactIn(OpCodes.GET_OBJECT_HANDLES, intArrayOf(-1, 0, -1)))
+            val pending = ArrayDeque<Int>()
+            pending += -1
+            while (pending.isNotEmpty()) {
+                val parent = pending.removeFirst()
+                val hs = try {
+                    handlesIn(sid, parent)
+                } catch (e: PtpResponseException) {
+                    log("GetObjectHandles falló en 0x%08X/0x%08X: %s".format(sid, parent, e.message))
+                    continue
+                }
+                for (h in hs) {
+                    if (!seen.add(h)) continue
+                    val info = Datasets.parseObjectInfo(transactIn(OpCodes.GET_OBJECT_INFO, intArrayOf(h)))
+                    visited++
+                    if (info.format == OpCodes.FORMAT_ASSOCIATION) {
+                        log("Carpeta ${info.fileName} (0x%08X)".format(h))
+                        pending += h
+                    } else {
+                        result += toCameraObject(h, info)
+                    }
+                    onProgress(visited, visited + pending.size)
+                }
             }
-            handles += hs
-        }
-        val unique = handles.distinct()
-        log("${unique.size} objetos en la cámara")
-        val result = ArrayList<CameraObject>(unique.size)
-        onProgress(0, unique.size)
-        unique.forEachIndexed { i, h ->
-            val info = Datasets.parseObjectInfo(transactIn(OpCodes.GET_OBJECT_INFO, intArrayOf(h)))
-            if (info.format != OpCodes.FORMAT_ASSOCIATION) result += toCameraObject(h, info)
-            onProgress(i + 1, unique.size)
         }
         result.sortWith(compareByDescending<CameraObject> { it.captureDate }.thenByDescending { it.handle })
         log("Listado: ${result.size} archivos")
