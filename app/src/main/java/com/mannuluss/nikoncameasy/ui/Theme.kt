@@ -1,57 +1,41 @@
 package com.mannuluss.nikoncameasy.ui
 
-import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 import java.util.Locale
 
-private val NikonYellow = Color(0xFFFFD000)
-
-private val FallbackDark = darkColorScheme(
-    primary = NikonYellow,
-    onPrimary = Color(0xFF3B2F00),
-    primaryContainer = Color(0xFF574500),
-    onPrimaryContainer = Color(0xFFFFE27A),
-    secondary = Color(0xFFD6C68B),
-    onSecondary = Color(0xFF383000),
-    secondaryContainer = Color(0xFF4F4616),
-    onSecondaryContainer = Color(0xFFF3E2A4),
-    tertiary = Color(0xFFFFB84D),
-    onTertiary = Color(0xFF442B00),
-    background = Color(0xFF16140C),
-    surface = Color(0xFF16140C),
-    surfaceVariant = Color(0xFF4A4739),
-    onSurface = Color(0xFFE9E2D0),
-    onSurfaceVariant = Color(0xFFCDC6B4),
-)
-
-private val FallbackLight = lightColorScheme(
-    primary = Color(0xFF745B00),
-    onPrimary = Color.White,
-    primaryContainer = NikonYellow,
-    onPrimaryContainer = Color(0xFF241A00),
-    secondary = Color(0xFF6A5F3F),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFF3E3BA),
-    onSecondaryContainer = Color(0xFF231B04),
-    tertiary = Color(0xFF8B5000),
-    onTertiary = Color.White,
-    background = Color(0xFFFFFBFF),
-    surface = Color(0xFFFFFBFF),
-    surfaceVariant = Color(0xFFEBE2CF),
-    onSurface = Color(0xFF1E1B13),
-    onSurfaceVariant = Color(0xFF4C4639),
+private val Scheme = darkColorScheme(
+    primary = Pal.Sun,
+    onPrimary = Pal.Ink,
+    primaryContainer = Pal.Sun,
+    onPrimaryContainer = Pal.Ink,
+    secondary = Pal.Sun,
+    onSecondary = Pal.Ink,
+    secondaryContainer = Pal.Card,
+    onSecondaryContainer = Color.White,
+    tertiary = Pal.SunSoft,
+    onTertiary = Pal.Ink,
+    background = Pal.Bg,
+    onBackground = Color.White,
+    surface = Pal.Bg,
+    onSurface = Color.White,
+    surfaceVariant = Pal.Card,
+    onSurfaceVariant = Pal.Muted,
+    surfaceContainerLowest = Pal.Bg,
+    surfaceContainerLow = Pal.Sheet,
+    surfaceContainer = Pal.Sheet,
+    surfaceContainerHigh = Pal.Sheet,
+    surfaceContainerHighest = Pal.Card,
+    outline = Pal.CardLine,
+    outlineVariant = Color(0xFF2B4B6D),
 )
 
 private val NikonShapes = Shapes(
@@ -62,12 +46,13 @@ private val NikonShapes = Shapes(
 
 @Composable
 fun NikonTheme(content: @Composable () -> Unit) {
-    // Own yellow/black identity instead of the wallpaper-based dynamic colors.
-    val scheme = if (isSystemInDarkTheme()) FallbackDark else FallbackLight
-    MaterialTheme(colorScheme = scheme, shapes = NikonShapes, content = content)
+    MaterialTheme(colorScheme = Scheme, shapes = NikonShapes) {
+        // Screens draw on a plain Box, so the default text color must be set here.
+        CompositionLocalProvider(LocalContentColor provides Color.White, content = content)
+    }
 }
 
-val SuccessGreen = Color(0xFF2E9E5B)
+val SuccessGreen = Color(0xFF5BD68C)
 
 fun formatBytes(b: Long): String = when {
     b >= 1L shl 30 -> "%.1f GB".format(b / 1073741824.0)

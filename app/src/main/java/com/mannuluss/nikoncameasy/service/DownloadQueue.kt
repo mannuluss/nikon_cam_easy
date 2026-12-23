@@ -32,7 +32,11 @@ object DownloadQueue {
             .map { it.obj.dedupKey }.toSet()
         val add = objs.filter { it.dedupKey !in active }.map { DlItem(nextId.getAndIncrement(), it, DlState.Pending) }
         if (add.isEmpty()) return
-        _items.update { it + add }
+        _items.update { cur ->
+            // A new batch starts clean: drop finished/cancelled leftovers once nothing is active.
+            val idle = cur.none { it.state is DlState.Pending || it.state is DlState.Running }
+            (if (idle) cur.filter { it.state is DlState.Failed } else cur) + add
+        }
         AppLog.i("Descargas", "${add.size} archivo(s) en cola")
         try {
             ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java))
@@ -73,5 +77,24 @@ object DownloadQueue {
 
     fun clearFinished() {
         _items.update { l -> l.filter { it.state is DlState.Pending || it.state is DlState.Running } }
+    }
+
+    /** Drops Done/Cancelled items when nothing is pending or running (keeps Failed for retry). */
+    fun clearSettled() {
+        _items.update { l ->
+            if (l.any { it.state is DlState.Pending || it.state is DlState.Running }) l
+            else l.filter { it.state is DlState.Failed }
+        }
+    }
+
+    fun dismissFailed() {
+        _items.update { l -> l.filterNot { it.state is DlState.Failed } }
+    }
+
+    fun retryFailed(ctx: Context) {
+        val failed = _items.value.filter { it.state is DlState.Failed }.map { it.obj }
+        if (failed.isEmpty()) return
+        dismissFailed()
+        enqueue(ctx, failed)
     }
 }

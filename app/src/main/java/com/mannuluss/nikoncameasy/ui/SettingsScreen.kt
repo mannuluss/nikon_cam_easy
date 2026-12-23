@@ -1,32 +1,36 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package com.mannuluss.nikoncameasy.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,11 +41,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mannuluss.nikoncameasy.App
 import kotlinx.coroutines.launch
+
+private val Divider = Color(0xFF2B4B6D)
 
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onOpenDiagnostics: () -> Unit) {
@@ -53,94 +65,166 @@ fun SettingsScreen(onBack: () -> Unit, onOpenDiagnostics: () -> Unit) {
     var dest by remember { mutableStateOf(c.settings.destination) }
     var quality by remember { mutableStateOf(c.settings.previewQuality) }
     var auto by remember { mutableStateOf(c.settings.autoReconnect) }
+    var wifiOpen by remember { mutableStateOf(false) }
     var cacheSize by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) { cacheSize = c.thumbCache.sizeBytes() }
     val version = remember {
         try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Ajustes") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Atrás") } },
-            )
-        },
-    ) { inner ->
-        Column(
-            Modifier.padding(inner).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
+        Row(
+            Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 26.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Cámara", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(
-                ssid, { ssid = it; c.settings.ssid = it }, Modifier.fillMaxWidth(),
-                label = { Text("Wi-Fi de la cámara (SSID)") }, singleLine = true,
-            )
-            OutlinedTextField(
-                pass, { pass = it; c.settings.password = it }, Modifier.fillMaxWidth(),
-                label = { Text("Contraseña") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Reconectar automáticamente", Modifier.weight(1f))
-                Switch(auto, { auto = it; c.settings.autoReconnect = it })
-            }
-            HorizontalDivider()
+            CircleButton(Icons.AutoMirrored.Filled.ArrowBack, "Atrás", onBack)
+            Text("Ajustes", fontSize = 34.sp, lineHeight = 37.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp)
+        }
 
-            Text("Calidad de vista previa", style = MaterialTheme.typography.titleMedium)
-            listOf("MEDIUM" to "Media (rápida)", "HIGH" to "Alta (JPG completo, más lenta)").forEach { (key, label) ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { quality = key; c.settings.previewQuality = key },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(quality == key, { quality = key; c.settings.previewQuality = key })
-                    Text(label)
+        Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            Section("Conexión") {
+                Column(Modifier.animateContentSize()) {
+                    Item(
+                        "Wi-Fi de la cámara", "Nombre de red y contraseña",
+                        Modifier.clickable { wifiOpen = !wifiOpen },
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+                            Modifier.size(22.dp).rotate(if (wifiOpen) 90f else 0f),
+                        )
+                    }
+                    AnimatedVisibility(wifiOpen) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                ssid, { ssid = it; c.settings.ssid = it }, Modifier.fillMaxWidth(),
+                                label = { Text("Nombre de red (SSID)") }, singleLine = true,
+                            )
+                            OutlinedTextField(
+                                pass, { pass = it; c.settings.password = it }, Modifier.fillMaxWidth(),
+                                label = { Text("Contraseña") }, singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                            )
+                        }
+                    }
+                }
+                Rule()
+                Item("Reconectar sola", "Si se pierde la señal") {
+                    Switch(
+                        auto, { auto = it; c.settings.autoReconnect = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Pal.Ink, checkedTrackColor = Pal.Sun, checkedBorderColor = Pal.Sun,
+                            uncheckedThumbColor = Pal.Muted, uncheckedTrackColor = Pal.Bg, uncheckedBorderColor = Pal.CardLine,
+                        ),
+                    )
                 }
             }
-            HorizontalDivider()
 
-            Text("Carpeta de destino", style = MaterialTheme.typography.titleMedium)
-            listOf("DCIM" to "DCIM/NikonD5600", "Pictures" to "Pictures/NikonD5600").forEach { (key, label) ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { dest = key; c.settings.destination = key },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(dest == key, { dest = key; c.settings.destination = key })
-                    Text(label)
+            Section("Vista previa") {
+                Segmented(listOf("MEDIUM" to "Rápida", "HIGH" to "Alta calidad"), quality) {
+                    quality = it; c.settings.previewQuality = it
+                }
+                Caption("Alta calidad descarga el JPG completo y es más lenta")
+            }
+
+            Section("Guardar en") {
+                Segmented(listOf("DCIM" to "DCIM", "Pictures" to "Pictures"), dest) {
+                    dest = it; c.settings.destination = it
+                }
+                Caption("Carpeta: $dest/NikonD5600")
+            }
+
+            Section("Datos guardados") {
+                Item("Miniaturas", formatBytes(cacheSize)) {
+                    TextAction("Borrar") { scope.launch { c.thumbCache.clear(); cacheSize = c.thumbCache.sizeBytes() } }
+                }
+                Rule()
+                Item("Historial de descargas") { TextAction("Borrar") { c.downloadIndex.clear() } }
+                Rule()
+                Item("Valoraciones", "Si cambiaste estrellas en la cámara") {
+                    TextAction("Borrar") { c.camera.clearRatings() }
                 }
             }
-            HorizontalDivider()
 
-            Text("Datos", style = MaterialTheme.typography.titleMedium)
-            OutlinedButton(
-                onClick = { scope.launch { c.thumbCache.clear(); cacheSize = c.thumbCache.sizeBytes() } },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Borrar caché de miniaturas (${formatBytes(cacheSize)})") }
-            OutlinedButton(onClick = { c.downloadIndex.clear() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Olvidar historial de descargas")
+            Section("Ayuda") {
+                Item("Diagnóstico", "Registros de lo ocurrido", Modifier.clickable(onClick = onOpenDiagnostics)) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(22.dp))
+                }
             }
-            OutlinedButton(onClick = { c.camera.clearRatings() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Olvidar valoraciones guardadas")
-            }
+
             Text(
-                "Úsalo si cambiaste valoraciones en la cámara",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                "Versión $version",
+                Modifier.fillMaxWidth(), color = Pal.Muted, fontSize = 13.sp, textAlign = TextAlign.Center,
             )
-            HorizontalDivider()
+        }
+        Spacer(Modifier.navigationBarsPadding().height(24.dp))
+    }
+}
 
-            Row(
-                Modifier.fillMaxWidth().clickable(onClick = onOpenDiagnostics).padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(title, Modifier.padding(horizontal = 6.dp), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Pal.Card).padding(vertical = 6.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Item(title: String, subtitle: String? = null, modifier: Modifier = Modifier, trailing: @Composable () -> Unit) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 18.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (subtitle != null) Text(subtitle, fontSize = 14.sp, color = Pal.Muted)
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun Rule() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp).height(1.dp).background(Divider))
+}
+
+@Composable
+private fun Caption(text: String) {
+    Text(text, Modifier.padding(horizontal = 18.dp, vertical = 6.dp), fontSize = 13.sp, color = Pal.Muted)
+}
+
+@Composable
+private fun TextAction(text: String, onClick: () -> Unit) {
+    TextButton(onClick, Modifier.height(44.dp), colors = ButtonDefaults.textButtonColors(contentColor = Pal.Sun)) {
+        Text(text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun Segmented(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(26.dp)).background(Pal.Bg).padding(4.dp),
+    ) {
+        options.forEach { (key, label) ->
+            val on = key == selected
+            Box(
+                Modifier.weight(1f).height(44.dp).clip(CircleShape)
+                    .background(if (on) Pal.Sun else Color.Transparent)
+                    .clickable { onSelect(key) },
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.BugReport, null)
-                Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                    Text("Diagnóstico", style = MaterialTheme.typography.titleSmall)
-                    Text("Ver registros de lo ocurrido", style = MaterialTheme.typography.bodySmall)
-                }
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+                Text(
+                    label, color = if (on) Pal.Ink else Color.White, fontSize = 15.sp,
+                    fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold,
+                )
             }
-            HorizontalDivider()
-            Text("Versión $version", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
